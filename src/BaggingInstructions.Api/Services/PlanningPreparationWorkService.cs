@@ -242,7 +242,7 @@ public class PlanningPreparationWorkService
 
         var headers = await FetchPlanningOrderHeadersAsync(planningOrderIds, ct);
         var bomCache = new Dictionary<(string ParentItemcode, string FacilityCode, DateOnly AsOf), List<PreparationBomSqlRow>>();
-        var ancestorCache = new Dictionary<(string ParentItemcode, string FacilityCode, DateOnly AsOf), List<PlanningPreparationWorkBomAncestorSqlRow>>();
+        var ancestorCache = new Dictionary<(string ParentItemcode, string FacilityCode, DateOnly AsOf), PlanningBomAncestry>();
 
         // 最終製品の候補となる計画オーダー（同じ productno）を、全 productno 分まとめて1回で取得する
         var productNoOrders = await FetchValidOrdersByProductNoAsync(
@@ -250,7 +250,7 @@ public class PlanningPreparationWorkService
             ct);
 
         // 計画オーダーごとに BOM の祖先を辿り、まず productno で最終製品を求める
-        var prepared = new List<(PlanningOrderHeaderRow Header, string Facility, List<PlanningPreparationWorkBomAncestorSqlRow> Ancestors, PlanningFinalProductInfo? Final)>();
+        var prepared = new List<(PlanningOrderHeaderRow Header, string Facility, PlanningBomAncestry Ancestors, PlanningFinalProductInfo? Final)>();
         foreach (var h in headers)
         {
             // BOM は計画オーダーの工場コードで絞り込む（未設定なら受注明細の工場、それも無ければ MATSUYAMA）
@@ -264,21 +264,23 @@ public class PlanningPreparationWorkService
 
             var productNo = h.ProductNo?.Trim() ?? "";
             var final = productNo.Length > 0 && productNoOrders.TryGetValue(productNo, out var orders)
-                ? SelectFinalProduct(ancestors, orders)
+                ? SelectFinalProduct(ancestors.Nodes, orders)
                 : null;
             prepared.Add((h, facility, ancestors, final));
         }
 
-        // productno で決まらなかったもの（productno なし・一致なし）は、納期から数日後までの計画オーダーで判定する。
-        // 候補のオーダーはまとめて1回で取得する。
+        // productno で決まらなかったもの（productno なし・一致なし）は、まず納期と着手日が一致する上位オーダーを
+        // 日付でたどって判定し、たどれなければ納期から数日後までの計画オーダーで判定する。
+        // 候補のオーダーはまとめて1回で取得する。日付でたどると数日先まで進むため、期間の終わりは
+        // 計画オーダーの納期（needdate）からも FinalProductWindowDays 日先までにする。
         var pending = prepared.Where(p => p.Final == null).ToList();
         var windowOrders = new List<PlanningPreparationWorkCandidateOrderSqlRow>();
         if (pending.Count > 0)
         {
             windowOrders = await FetchValidOrdersInPeriodAsync(
-                pending.SelectMany(p => p.Ancestors).Select(a => a.Itemcode).Distinct(StringComparer.Ordinal).ToArray(),
+                pending.SelectMany(p => p.Ancestors.Nodes).Select(a => a.Itemcode).Distinct(StringComparer.Ordinal).ToArray(),
                 pending.Min(p => AsOf(p.Header)),
-                pending.Max(p => AsOf(p.Header)).AddDays(FinalProductWindowDays),
+                pending.Max(p => Later(AsOf(p.Header), p.Header.DueDate)).AddDays(FinalProductWindowDays),
                 ct);
         }
 
@@ -287,7 +289,8 @@ public class PlanningPreparationWorkService
                 p.Header,
                 p.Facility,
                 Final: p.Final
-                    ?? SelectFinalProduct(p.Ancestors, OrdersInWindow(windowOrders, AsOf(p.Header)))
+                    ?? SelectFinalProductByDateChain(p.Header.ParentItemcode, p.Header.DueDate, p.Ancestors, windowOrders)
+                    ?? SelectFinalProduct(p.Ancestors.Nodes, OrdersInWindow(windowOrders, AsOf(p.Header)))
                     ?? new PlanningFinalProductInfo("", "", "")))
             .ToList();
 
@@ -387,6 +390,8 @@ public class PlanningPreparationWorkService
     }
 
     private static DateOnly AsOf(PlanningOrderHeaderRow h) => h.NeedDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
+
+    private static DateOnly Later(DateOnly a, DateOnly? b) => b is DateOnly d && d > a ? d : a;
 
     private static string FormatDate(DateOnly? d) => d?.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) ?? "";
 
@@ -499,21 +504,92 @@ public class PlanningPreparationWorkService
     }
 
     /// <summary>
-    /// 親品目から BOM を親方向に遡った品目（親品目自身を含む）と、親品目からの最長の段数。
-    /// 経路を展開すると BOM が大きいとき行数が爆発するため、品目×段数で重複を除いて辿る（段数は20で打ち切り）。
+    /// 上位の計画オーダーを日付でたどって求める最終製品と、その製造日。
+    /// 起点（親品目）の納期（needdate）と着手日が一致する、BOM 上の直接の親品目のオーダーを探し、
+    /// 見つかったオーダーの納期でさらに上をくり返す。それ以上たどれないオーダーを最終製品とする。
+    /// 品目マスタのリード日数どおりに計画された上位オーダーだけをたどるので、数日後に別の製品で使う品目を
+    /// 最終製品にしない（12/13着手・12/14納期の玉ねぎに12/18製造のハンバーグが出た事例）。
+    /// 複数の製品で使う場合（同じ日の複数の親オーダーの所要量をまとめたオーダー）は、たどり着いた品目をすべて「、」でつなぐ。
+    /// 納期が無い、または納期に着手する親オーダーが無ければ null。
     /// </summary>
-    private async Task<List<PlanningPreparationWorkBomAncestorSqlRow>> FetchBomAncestorsAsync(
+    internal static PlanningFinalProductInfo? SelectFinalProductByDateChain(
+        string startItemcode,
+        DateOnly? startDueDate,
+        PlanningBomAncestry ancestry,
+        IReadOnlyList<PlanningPreparationWorkCandidateOrderSqlRow> orders)
+    {
+        if (startDueDate is not DateOnly due)
+            return null;
+
+        var parentsOf = ancestry.Edges
+            .GroupBy(e => e.Child, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Select(e => e.Parent).Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+        var ordersByItemAndDate = orders
+            .Where(o => o.ManufacturingDate.HasValue)
+            .GroupBy(o => (o.Itemcode, o.ManufacturingDate!.Value))
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        // (品目, 着手日, 納期) を1つの状態として幅優先でたどる。BOM に循環があっても同じ状態は1回だけ処理する。
+        var start = (Itemcode: startItemcode.Trim(), StartDate: (DateOnly?)null, DueDate: (DateOnly?)due);
+        var visited = new HashSet<(string, DateOnly?, DateOnly?)> { start };
+        var queue = new Queue<(string Itemcode, DateOnly? StartDate, DateOnly? DueDate)>();
+        queue.Enqueue(start);
+        var terminals = new List<(string Itemcode, DateOnly Date)>();
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            var next = new List<(string Itemcode, DateOnly? StartDate, DateOnly? DueDate)>();
+            if (current.DueDate is DateOnly d && parentsOf.TryGetValue(current.Itemcode, out var parents))
+            {
+                foreach (var parent in parents)
+                {
+                    if (ordersByItemAndDate.TryGetValue((parent, d), out var parentOrders))
+                        next.AddRange(parentOrders.Select(o => (parent, (DateOnly?)d, o.NeedDate)));
+                }
+            }
+
+            if (next.Count == 0)
+            {
+                // 起点の品目そのものは最終製品にしない（親オーダーが無ければ null を返して従来の判定に任せる）
+                if (current.StartDate is DateOnly startDate)
+                    terminals.Add((current.Itemcode, startDate));
+                continue;
+            }
+
+            foreach (var state in next)
+            {
+                if (visited.Add(state))
+                    queue.Enqueue(state);
+            }
+        }
+
+        if (terminals.Count == 0)
+            return null;
+
+        var names = ancestry.Nodes.ToDictionary(n => n.Itemcode, n => n.Itemname, StringComparer.Ordinal);
+        var items = terminals.Select(t => t.Itemcode).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal).ToList();
+        return new PlanningFinalProductInfo(
+            string.Join("、", items),
+            string.Join("、", items.Select(c => names.TryGetValue(c, out var nm) ? nm : "")),
+            string.Join("、", terminals.Select(t => t.Date).Distinct().OrderBy(x => x).Select(x => FormatDate(x))));
+    }
+
+    /// <summary>
+    /// 親品目から BOM を親方向に遡った品目（親品目自身を含む）と親品目からの最長の段数、および遡った BOM の親子の組。
+    /// 経路を展開すると BOM が大きいとき行数が爆発するため、品目×段数×子品目で重複を除いて辿る（段数は20で打ち切り）。
+    /// </summary>
+    private async Task<PlanningBomAncestry> FetchBomAncestorsAsync(
         string parentItemcode,
         DateOnly asOf,
         string facilityCode,
         CancellationToken ct)
     {
-        return await _db.Database
-            .SqlQueryRaw<PlanningPreparationWorkBomAncestorSqlRow>("""
+        var rows = await _db.Database
+            .SqlQueryRaw<PlanningPreparationWorkBomEdgeSqlRow>("""
                 WITH RECURSIVE up AS (
-                  SELECT @p::text AS itemcode, 0 AS depth
+                  SELECT @p::text AS itemcode, 0 AS depth, NULL::text AS child
                   UNION
-                  SELECT TRIM(b.parentitemcode), up.depth + 1
+                  SELECT TRIM(b.parentitemcode), up.depth + 1, up.itemcode
                   FROM up
                   INNER JOIN bom b ON b.childitemcode = up.itemcode
                   WHERE b.parentitemcode IS NOT NULL
@@ -524,18 +600,25 @@ public class PlanningPreparationWorkService
                 ),
                 nodes AS (
                   SELECT itemcode, MAX(depth) AS depth FROM up GROUP BY itemcode
+                ),
+                edges AS (
+                  SELECT DISTINCT itemcode, child FROM up
                 )
                 SELECT
                   n.itemcode AS "Itemcode",
                   COALESCE(i.itemname, '') AS "Itemname",
-                  n.depth AS "Depth"
+                  n.depth AS "Depth",
+                  e.child AS "ChildItemcode"
                 FROM nodes n
+                INNER JOIN edges e ON e.itemcode = n.itemcode
                 LEFT JOIN item i ON TRIM(i.itemcode) = n.itemcode
                 """,
                 new NpgsqlParameter("p", NpgsqlDbType.Text) { Value = parentItemcode },
                 new NpgsqlParameter("facility", NpgsqlDbType.Text) { Value = facilityCode },
                 new NpgsqlParameter("asof", NpgsqlDbType.Date) { Value = asOf })
             .ToListAsync(ct);
+
+        return PlanningBomAncestry.FromRows(rows);
     }
 
     /// <summary>
@@ -560,6 +643,7 @@ public class PlanningPreparationWorkService
                     COALESCE(fo.facilitycode, '') AS facility,
                     fo.mrprunat,
                     COALESCE(fo.releasedate, fo.needdate) AS mfg_date,
+                    fo.needdate,
                     EXISTS (SELECT 1 FROM ordertable ot WHERE ot.planningorderid = fo.planningorderid) AS has_ot
                   FROM planningorder fo
                   WHERE TRIM(fo.productno) = ANY (@productNos)
@@ -577,7 +661,8 @@ public class PlanningPreparationWorkService
                 SELECT DISTINCT
                   TRIM(j.itemcode) AS "Itemcode",
                   j.productno AS "ProductNo",
-                  j.mfg_date AS "ManufacturingDate"
+                  j.mfg_date AS "ManufacturingDate",
+                  j.needdate AS "NeedDate"
                 FROM judged j
                 WHERE j.has_ot
                    OR (
@@ -614,7 +699,8 @@ public class PlanningPreparationWorkService
                 SELECT DISTINCT
                   TRIM(po.itemcode) AS "Itemcode",
                   COALESCE(TRIM(po.productno), '') AS "ProductNo",
-                  COALESCE(po.releasedate, po.needdate) AS "ManufacturingDate"
+                  COALESCE(po.releasedate, po.needdate) AS "ManufacturingDate",
+                  po.needdate AS "NeedDate"
                 FROM planningorder po
                 WHERE po.itemcode = ANY (@codes)
                   AND COALESCE(po.releasedate, po.needdate) BETWEEN @from AND @to
@@ -685,6 +771,32 @@ public class PlanningPreparationWorkService
     }
 
     internal sealed record PlanningFinalProductInfo(string Itemcodes, string Itemnames, string ManufacturingDates);
+
+    /// <summary>BOM を遡った品目（段数つき）と、遡った BOM の親子の組。</summary>
+    internal sealed record PlanningBomAncestry(
+        IReadOnlyList<PlanningPreparationWorkBomAncestorSqlRow> Nodes,
+        IReadOnlyList<(string Child, string Parent)> Edges)
+    {
+        public static PlanningBomAncestry FromRows(IEnumerable<PlanningPreparationWorkBomEdgeSqlRow> rows)
+        {
+            var list = rows.ToList();
+            var nodes = list
+                .GroupBy(r => r.Itemcode, StringComparer.Ordinal)
+                .Select(g => new PlanningPreparationWorkBomAncestorSqlRow
+                {
+                    Itemcode = g.Key,
+                    Itemname = g.First().Itemname,
+                    Depth = g.Max(r => r.Depth)
+                })
+                .ToList();
+            var edges = list
+                .Where(r => !string.IsNullOrEmpty(r.ChildItemcode))
+                .Select(r => (Child: r.ChildItemcode!, Parent: r.Itemcode))
+                .Distinct()
+                .ToList();
+            return new PlanningBomAncestry(nodes, edges);
+        }
+    }
 
     private sealed record PlanningPurchaseUnitInfo(
         string? PurchaseOrderUnitCode,
@@ -766,7 +878,8 @@ public class PlanningPreparationWorkService
                   (SELECT string_agg(ot.ordertableid::text, '・' ORDER BY ot.ordertableid)
                    FROM ordertable ot
                    WHERE ot.planningorderid = po.planningorderid) AS order_no,
-                  COALESCE(NULLIF(TRIM(ds.slotname), ''), NULLIF(TRIM(po.slotcode), ''), '') AS slot_display
+                  COALESCE(NULLIF(TRIM(ds.slotname), ''), NULLIF(TRIM(po.slotcode), ''), '') AS slot_display,
+                  po.needdate AS due_date
                 FROM planningorder po
                 INNER JOIN item i ON TRIM(BOTH FROM i.itemcode) = TRIM(BOTH FROM po.itemcode)
                 LEFT JOIN salesorderline sol ON sol.salesorderlineid = po.salesorderlineid
@@ -792,7 +905,8 @@ public class PlanningPreparationWorkService
                     ProductNo = reader.IsDBNull(5) ? null : reader.GetString(5),
                     FacilityCode = reader.IsDBNull(6) ? null : reader.GetString(6),
                     OrderNo = reader.IsDBNull(7) ? "" : reader.GetString(7),
-                    SlotDisplay = reader.GetString(8)
+                    SlotDisplay = reader.GetString(8),
+                    DueDate = ReadDateNullable(reader, 9)
                 });
             }
 
@@ -879,6 +993,8 @@ internal sealed class PlanningOrderHeaderRow
     public string ParentItemname { get; set; } = "";
     /// <summary>納期（<c>planningorder.releasedate</c>、NULL なら needdate）。</summary>
     public DateOnly? NeedDate { get; set; }
+    /// <summary>計画オーダー本来の納期（<c>planningorder.needdate</c>）。上位オーダーを日付でたどる起点に使う。</summary>
+    public DateOnly? DueDate { get; set; }
     public string? ProductNo { get; set; }
     /// <summary><c>planningorder.facilitycode</c>（未設定なら受注明細の工場コード）。</summary>
     public string? FacilityCode { get; set; }

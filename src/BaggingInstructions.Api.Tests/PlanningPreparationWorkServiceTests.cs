@@ -130,4 +130,83 @@ public class PlanningPreparationWorkServiceTests
         Assert.Equal("製品A", final.Itemnames);
         Assert.Equal("2026/10/31", final.ManufacturingDates);
     }
+
+    private static PlanningPreparationWorkService.PlanningBomAncestry Ancestry(params (string Code, string Name, int Depth, string? Child)[] rows) =>
+        PlanningPreparationWorkService.PlanningBomAncestry.FromRows(rows.Select(r => new PlanningPreparationWorkBomEdgeSqlRow
+        {
+            Itemcode = r.Code,
+            Itemname = r.Name,
+            Depth = r.Depth,
+            ChildItemcode = r.Child
+        }));
+
+    private static PlanningPreparationWorkCandidateOrderSqlRow DatedOrder(string code, int startDay, int dueDay) =>
+        new() { Itemcode = code, ManufacturingDate = new DateOnly(2026, 12, startDay), NeedDate = new DateOnly(2026, 12, dueDay) };
+
+    /// <summary>
+    /// 注番83165の事例: 玉ねぎ（12/13着手・12/14納期）は12/14製造のハンバーグA（1段上）用。
+    /// 2段上のハンバーグB（12/18製造）を最終製品にしない。
+    /// </summary>
+    private static PlanningPreparationWorkService.PlanningBomAncestry OnionAncestry() => Ancestry(
+        ("ONION", "玉ねぎ", 0, null),
+        ("HAM_A", "ハンバーグA", 1, "ONION"),
+        ("PATTY", "焼ハンバーグ", 1, "ONION"),
+        ("HAM_B", "ハンバーグB", 2, "PATTY"));
+
+    [Fact]
+    public void SelectFinalProductByDateChain_follows_parent_starting_on_due_date()
+    {
+        var orders = new[] { DatedOrder("HAM_A", 14, 14), DatedOrder("HAM_B", 18, 18) };
+
+        var final = PlanningPreparationWorkService.SelectFinalProductByDateChain(
+            "ONION", new DateOnly(2026, 12, 14), OnionAncestry(), orders);
+
+        Assert.NotNull(final);
+        Assert.Equal("HAM_A", final!.Itemcodes);
+        Assert.Equal("ハンバーグA", final.Itemnames);
+        Assert.Equal("2026/12/14", final.ManufacturingDates);
+
+        // 従来の判定（期間内の最上位）では HAM_B（12/18）になっていた
+        var old = PlanningPreparationWorkService.SelectFinalProduct(
+            OnionAncestry().Nodes, PlanningPreparationWorkService.OrdersInWindow(orders, new DateOnly(2026, 12, 13)));
+        Assert.Equal("HAM_B", old!.Itemcodes);
+    }
+
+    [Fact]
+    public void SelectFinalProductByDateChain_follows_multiple_levels_by_each_order_due_date()
+    {
+        // 玉ねぎ(12/14納期) → 焼ハンバーグ(12/14着手・12/15納期) → ハンバーグB(12/15着手)
+        var orders = new[] { DatedOrder("PATTY", 14, 15), DatedOrder("HAM_B", 15, 15), DatedOrder("HAM_B", 18, 18) };
+
+        var final = PlanningPreparationWorkService.SelectFinalProductByDateChain(
+            "ONION", new DateOnly(2026, 12, 14), OnionAncestry(), orders);
+
+        Assert.Equal("HAM_B", final!.Itemcodes);
+        Assert.Equal("2026/12/15", final.ManufacturingDates);
+    }
+
+    [Fact]
+    public void SelectFinalProductByDateChain_lists_all_products_using_the_order()
+    {
+        // 同じ日に着手する2つの親オーダーの所要量をまとめた玉ねぎ。中間品は最終製品にしない。
+        var orders = new[] { DatedOrder("HAM_A", 14, 14), DatedOrder("PATTY", 14, 15), DatedOrder("HAM_B", 15, 15) };
+
+        var final = PlanningPreparationWorkService.SelectFinalProductByDateChain(
+            "ONION", new DateOnly(2026, 12, 14), OnionAncestry(), orders);
+
+        Assert.Equal("HAM_A、HAM_B", final!.Itemcodes);
+        Assert.Equal("ハンバーグA、ハンバーグB", final.Itemnames);
+        Assert.Equal("2026/12/14、2026/12/15", final.ManufacturingDates);
+    }
+
+    [Fact]
+    public void SelectFinalProductByDateChain_returns_null_without_parent_order_on_due_date()
+    {
+        var orders = new[] { DatedOrder("HAM_B", 18, 18) };
+
+        Assert.Null(PlanningPreparationWorkService.SelectFinalProductByDateChain(
+            "ONION", new DateOnly(2026, 12, 14), OnionAncestry(), orders));
+        Assert.Null(PlanningPreparationWorkService.SelectFinalProductByDateChain(
+            "ONION", null, OnionAncestry(), orders));
+    }
 }

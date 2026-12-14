@@ -93,6 +93,9 @@ builder.Services.AddScoped<YoteiShokusuService>();
 builder.Services.AddScoped<YoteiShokusuExcelService>();
 builder.Services.AddScoped<ScalesLinkService>();
 builder.Services.AddScoped<AkinaibugyouService>();
+builder.Services.AddScoped<AkinaibugyouOrderService>();
+builder.Services.AddScoped<ShiireUsageService>();
+builder.Services.AddScoped<ShiireUsageExcelService>();
 
 builder.Services.AddCors(options =>
 {

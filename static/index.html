@@ -108,6 +108,8 @@
                 <li><button type="button" class="menu-btn" data-screen="scales-link">計量器連携</button></li>
                 <li><button type="button" class="menu-btn" data-screen="acceptance-record">検収の記録簿</button></li>
                 <li><button type="button" class="menu-btn" data-screen="akinaibugyou">商奉行出力</button></li>
+                <li><button type="button" class="menu-btn" data-screen="akinaibugyou-order">商奉行出力2</button></li>
+                <li><button type="button" class="menu-btn" data-screen="shiire-usage">仕入品使用金額</button></li>
             </ul>
         </nav>
 
@@ -1307,6 +1309,125 @@
                 </div>
             </div>
 
+            <!-- 仕入品使用金額 -->
+            <div id="screen-shiire-usage" class="screen">
+                <div class="container">
+                    <header>
+                        <h1>仕入品使用金額</h1>
+                    </header>
+                    <section class="search-section" id="suSearchSection">
+                        <h2>検索条件</h2>
+                        <div class="search-form">
+                            <div class="form-group">
+                                <label for="suTargetYm">対象年月<span class="field-required-mark" aria-label="必須">*</span>:</label>
+                                <input type="month" id="suTargetYm" required aria-required="true">
+                            </div>
+                            <div class="form-group">
+                                <label>区分:</label>
+                                <div class="checkbox-group">
+                                    <label><input type="radio" name="suKind" value="PN" checked> 製番品</label>
+                                    <label><input type="radio" name="suKind" value="MRP"> MRP品</label>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label>表示:</label>
+                                <div class="checkbox-group">
+                                    <label><input type="radio" name="suView" value="store" checked> 店舗別仕入品使用金額照会</label>
+                                    <label><input type="radio" name="suView" value="summary"> 月次集計（使用原料）</label>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="suCustomerCode">得意先コード:</label>
+                                <input type="text" id="suCustomerCode" placeholder="任意">
+                            </div>
+                            <div class="form-group">
+                                <label for="suLocationCode">店舗コード:</label>
+                                <input type="text" id="suLocationCode" placeholder="任意">
+                            </div>
+                            <button type="button" id="suRunBtn" class="btn btn-primary">計算実行</button>
+                            <button type="button" id="suSearchBtn" class="btn btn-primary">検索</button>
+                            <div id="suExportSection" class="search-form-inline-actions print-section">
+                                <button type="button" id="suExcelProductBtn" class="btn btn-success">Excel（製品のみ）</button>
+                                <button type="button" id="suExcelBreakdownBtn" class="btn btn-success">Excel（内訳含む）</button>
+                                <button type="button" id="suExcelSummaryBtn" class="btn btn-success">Excel（月次集計）</button>
+                            </div>
+                        </div>
+                        <p id="suStatus" class="status-message" style="display:none;"></p>
+                    </section>
+
+                    <!-- 店舗別仕入品使用金額照会（ヘッダ）: 行をダブルクリックで明細へ -->
+                    <section class="results-section" id="suHeaderSection" style="display:none;">
+                        <h2>店舗別仕入品使用金額照会</h2>
+                        <p id="suHeaderNote"></p>
+                        <div class="table-container">
+                            <table id="suHeaderTable" class="results-table">
+                                <thead>
+                                    <tr>
+                                        <th>得意先コード</th>
+                                        <th>得意先名称</th>
+                                        <th>店舗コード</th>
+                                        <th>店舗名称</th>
+                                        <th>材料費</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <p>※ 行をダブルクリックすると、店舗別・品目別の明細を表示します。</p>
+                    </section>
+
+                    <!-- 店舗別品目別仕入品使用金額照会（明細） -->
+                    <section class="results-section" id="suDetailSection" style="display:none;">
+                        <h2>店舗別品目別仕入品使用金額照会</h2>
+                        <p id="suDetailTitle"></p>
+                        <div class="checkbox-group">
+                            <label><input type="radio" name="suBreakdown" value="0" checked> 製品のみ</label>
+                            <label><input type="radio" name="suBreakdown" value="1"> 内訳含む</label>
+                        </div>
+                        <div class="table-container">
+                            <table id="suDetailTable" class="results-table">
+                                <thead>
+                                    <tr>
+                                        <th>グループキー</th>
+                                        <th>連番</th>
+                                        <th>品目コード</th>
+                                        <th>品目名称</th>
+                                        <th>受注量合計</th>
+                                        <th>単位(最小)</th>
+                                        <th>使用金額</th>
+                                        <th>使用数(手配)</th>
+                                        <th>単位(手配)</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <button type="button" id="suDetailBackBtn" class="btn">戻る</button>
+                    </section>
+
+                    <!-- 月次集計（製番品・MRP品別の使用原料） -->
+                    <section class="results-section" id="suSummarySection" style="display:none;">
+                        <h2>月次集計（使用原料）</h2>
+                        <p id="suSummaryNote"></p>
+                        <div class="table-container">
+                            <table id="suSummaryTable" class="results-table">
+                                <thead>
+                                    <tr>
+                                        <th>区分</th>
+                                        <th>品目コード</th>
+                                        <th>品目名称</th>
+                                        <th>使用数(手配)</th>
+                                        <th>単位(手配)</th>
+                                        <th>使用金額</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
             <!-- 仕分け照会 -->
             <div id="screen-sorting-inquiry" class="screen">
                 <div class="container">
@@ -1750,6 +1871,89 @@
                     </section>
                 </div>
             </div>
+
+            <!-- 商奉行出力2画面 -->
+            <div id="screen-akinaibugyou-order" class="screen">
+                <div class="container">
+                    <header>
+                        <h1>商奉行出力2</h1>
+                    </header>
+                    <section class="search-section">
+                        <h2>検索条件</h2>
+                        <div class="search-form">
+                            <div class="form-group" style="flex-basis: 100%;">
+                                <label>施設区分<span class="field-required-mark" aria-label="必須">*</span>:</label>
+                                <div class="radio-group">
+                                    <label><input type="radio" name="akinaibugyouOrderFacilityType" value="own" checked> 自社の施設</label>
+                                    <label><input type="radio" name="akinaibugyouOrderFacilityType" value="other"> 自社以外の施設</label>
+                                </div>
+                            </div>
+                            <div class="form-group" style="flex-basis: 100%;">
+                                <label>出力状態<span class="field-required-mark" aria-label="必須">*</span>:</label>
+                                <div class="radio-group">
+                                    <label><input type="radio" name="akinaibugyouOrderExportStatus" value="unexported" checked> 未出力のみ</label>
+                                    <label><input type="radio" name="akinaibugyouOrderExportStatus" value="exported"> 出力済のみ</label>
+                                    <label><input type="radio" name="akinaibugyouOrderExportStatus" value="all"> すべて</label>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="akinaibugyouOrderDateFrom">納品日（開始）<span class="field-required-mark" aria-label="必須">*</span>:</label>
+                                <input type="date" id="akinaibugyouOrderDateFrom" required aria-required="true">
+                            </div>
+                            <div class="form-group">
+                                <label for="akinaibugyouOrderDateTo">納品日（終了）<span class="field-required-mark" aria-label="必須">*</span>:</label>
+                                <input type="date" id="akinaibugyouOrderDateTo" required aria-required="true">
+                            </div>
+                            <div style="flex-basis: 100%; height: 0;"></div>
+                            <div class="form-group">
+                                <label for="akinaibugyouOrderCustomer">得意先:</label>
+                                <input type="text" id="akinaibugyouOrderCustomer" placeholder="得意先コードを入力">
+                            </div>
+                            <div class="form-group">
+                                <label for="akinaibugyouOrderStore">納入場所:</label>
+                                <input type="text" id="akinaibugyouOrderStore" placeholder="納入場所コードを入力">
+                            </div>
+                            <button type="button" id="akinaibugyouOrderSearchBtn" class="btn btn-primary">検索</button>
+                            <div id="akinaibugyouOrderExportSection" class="search-form-inline-actions print-section" style="display: none;">
+                                <button type="button" id="akinaibugyouOrderExportBtn" class="btn btn-success">CSV出力</button>
+                            </div>
+                        </div>
+                    </section>
+                    <section class="results-section" id="akinaibugyouOrderResultsSection" style="display: none;">
+                        <h2>検索結果</h2>
+                        <div class="results-header">
+                            <span id="akinaibugyouOrderResultCount">0件</span>
+                            <div class="checkbox-controls">
+                                <button type="button" id="akinaibugyouOrderSelectAllBtn" class="btn btn-secondary">全選択</button>
+                                <button type="button" id="akinaibugyouOrderDeselectAllBtn" class="btn btn-secondary">全解除</button>
+                            </div>
+                        </div>
+                        <div id="akinaibugyouOrderWarning" style="display: none; color: #c00; margin: 4px 0;"></div>
+                        <div class="table-container">
+                            <table id="akinaibugyouOrderResultsTable">
+                                <thead>
+                                    <tr>
+                                        <th><input type="checkbox" id="akinaibugyouOrderHeaderCheckbox"></th>
+                                        <th>出力日時</th>
+                                        <th>納品日</th>
+                                        <th>得意先コード</th>
+                                        <th>得意先名</th>
+                                        <th>直送先コード</th>
+                                        <th>直送先名</th>
+                                        <th>商品コード</th>
+                                        <th>商品名</th>
+                                        <th>数量</th>
+                                        <th>注文番号</th>
+                                        <th>受注番号</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="akinaibugyouOrderResultsBody">
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -1796,6 +2000,8 @@
     <script type="module" src="js/acceptance_record_search.js"></script>
     <script type="module" src="js/acceptance_record_print.js"></script>
     <script type="module" src="js/akinaibugyou_search.js"></script>
+    <script type="module" src="js/akinaibugyou_order.js"></script>
+    <script type="module" src="js/shiire_usage.js"></script>
     <script type="module" src="js/print.js"></script>
     <script type="module" src="js/pdf_generator.js"></script>
 </body>

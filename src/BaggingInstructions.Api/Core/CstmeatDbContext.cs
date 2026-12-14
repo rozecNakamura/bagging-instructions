@@ -16,6 +16,8 @@ public class CstmeatDbContext : DbContext
     public DbSet<Mshokushu> Mshokushus => Set<Mshokushu>();
     public DbSet<MShisetsu> MShisetsus => Set<MShisetsu>();
     public DbSet<ItemDefinitionMaster> ItemDefinitionMasters => Set<ItemDefinitionMaster>();
+    public DbSet<ShiireUsage> ShiireUsages => Set<ShiireUsage>();
+    public DbSet<ShiireUsageRun> ShiireUsageRuns => Set<ShiireUsageRun>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -25,6 +27,8 @@ public class CstmeatDbContext : DbContext
         modelBuilder.Entity<Cstmeat>().HasQueryFilter(c => c.Info22 == "1");
 
         modelBuilder.Entity<Foodtype>().HasKey(f => f.Foodtypeid);
+        modelBuilder.Entity<ShiireUsage>().HasKey(e => e.ShiireUsageId);
+        modelBuilder.Entity<ShiireUsageRun>().HasKey(e => e.ShiireUsageRunId);
         modelBuilder.Entity<Eattime>().HasKey(e => e.Eattimecd);
 
         var dateOnlyConverter = new ValueConverter<DateOnly, DateTime>(
