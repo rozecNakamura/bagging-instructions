@@ -1,7 +1,7 @@
 # 袋詰指示書・ラベル管理システム デプロイ手順書
 
 > 対象環境: Windows Server / IIS + ASP.NET Core Module V2  
-> アプリ: ASP.NET Core 9 Web API（PostgreSQL 接続）  
+> アプリ: ASP.NET Core 10 Web API（PostgreSQL 接続）  
 > 本番 URL: `http://54.218.123.254/BaggingInstructions.Api/static/index.html`  
 > IIS アプリ名: `BaggingInstructions.Api`（Default Web Site 配下の子アプリ）
 
@@ -15,7 +15,7 @@
 |------|-----------|
 | OS | Windows Server 2019 以降（または Windows 10/11） |
 | Web サーバー | IIS 10 以降（役割: Web サーバー、アプリケーション開発 > ASP.NET 4.8） |
-| ランタイム | [.NET 9.0 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/9) |
+| ランタイム | [.NET 10.0 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/10.0) |
 | DB | PostgreSQL（craftlineax・craftlineaxother が到達可能なこと） |
 
 ### 1-2. IIS の有効化（未設定の場合）
@@ -24,9 +24,9 @@
 2. 役割:「Web サーバー (IIS)」を選択
 3. 機能:「.NET Framework 4.8 機能」も選択して完了
 
-### 1-3. .NET 9.0 Hosting Bundle のインストール
+### 1-3. .NET 10.0 Hosting Bundle のインストール
 
-1. Microsoft 公式サイトから `dotnet-hosting-9.x.x-win.exe` をダウンロード
+1. Microsoft 公式サイトから `dotnet-hosting-10.x.x-win.exe` をダウンロード
 2. 管理者権限で実行してインストール
 3. インストール後 **IIS を再起動**:
 

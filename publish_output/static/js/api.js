@@ -1861,6 +1861,64 @@ export async function exportCstmeatText({ slipType, dateFrom, timeFrom, dateTo, 
     return { blob, filename };
 }
 
+/**
+ * 商奉行出力2：受注明細検索
+ * @param {{ dateFrom: string, dateTo: string, facilityType: 'own'|'other', exportStatus: 'unexported'|'exported'|'all', customer?: string, store?: string }} p
+ * @returns {Promise<{ count: number, rows: object[] }>}
+ */
+export async function searchAkinaibugyouOrder({ dateFrom, dateTo, facilityType, exportStatus, customer, store } = {}) {
+    const params = new URLSearchParams();
+    if (dateFrom) params.set('date_from', String(dateFrom).replace(/-/g, ''));
+    if (dateTo) params.set('date_to', String(dateTo).replace(/-/g, ''));
+    if (facilityType) params.set('facility_type', facilityType);
+    if (exportStatus) params.set('export_status', exportStatus);
+    if (customer && String(customer).trim()) params.set('customer', String(customer).trim());
+    if (store && String(store).trim()) params.set('store', String(store).trim());
+    const res = await fetch(`${API_BASE_URL}/akinaibugyou-order/search?${params}`);
+    if (!res.ok) {
+        let detail = '';
+        try { const body = await res.json(); detail = body.detail ? ` - ${body.detail}` : ''; } catch (_) { /* ignore */ }
+        throw new Error(`検索エラー: ${res.status}${detail}`);
+    }
+    return await res.json();
+}
+
+/**
+ * 商奉行出力2：CSV 出力（出力した明細には出力済フラグが付く）
+ * @param {{ dateFrom: string, dateTo: string, facilityType: string, exportStatus: string, customer?: string, store?: string }} p
+ * @param {number[]} lineIds 出力する受注明細ID
+ * @returns {Promise<{ blob: Blob, filename: string, count: number }>}
+ */
+export async function exportAkinaibugyouOrderCsv({ dateFrom, dateTo, facilityType, exportStatus, customer, store } = {}, lineIds) {
+    const res = await fetch(`${API_BASE_URL}/akinaibugyou-order/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            dateFrom: String(dateFrom || '').replace(/-/g, ''),
+            dateTo: String(dateTo || '').replace(/-/g, ''),
+            facilityType,
+            exportStatus,
+            customer: (customer || '').trim(),
+            store: (store || '').trim(),
+            lineIds,
+        }),
+    });
+    if (!res.ok) {
+        let detail = '';
+        try { const body = await res.json(); detail = body.detail ? ` - ${body.detail}` : ''; } catch (_) { /* ignore */ }
+        throw new Error(`出力エラー: ${res.status}${detail}`);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const starMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const plainMatch = disposition.match(/filename="?([^";\r\n]+)"?/i);
+    const filename = starMatch
+        ? decodeURIComponent(starMatch[1])
+        : (plainMatch ? plainMatch[1] : 'akinaibugyou_order.csv');
+    const count = Number(res.headers.get('X-Export-Count') ?? lineIds?.length ?? 0);
+    return { blob, filename, count };
+}
+
 /* ===== 現品票印刷（新）：子品目起点の検索・印刷 ===== */
 
 /**
