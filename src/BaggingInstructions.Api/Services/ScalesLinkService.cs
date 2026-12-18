@@ -205,22 +205,31 @@ public class ScalesLinkService
                     o.WorkCenterCode,
                     aiChild != null ? (aiChild.Addinfo06 ?? "").Trim() : "",
                     b.InputQty,
-                    u != null ? u.UnitCode : ""))
+                    b.OutputQty,
+                    b.YieldPercent,
+                    u != null ? u.UnitCode : "",
+                    o.Qty))
             .ToListAsync(ct);
 
         var sb = new StringBuilder();
-        sb.AppendLine("orderid,itemcd,plandate,workcenterid,chlditemcd,reqpty,unitid");
+        sb.AppendLine("orderid,itemcd,plandate,qty,workcenterid,chlditemcd,reqpty,unitid");
         foreach (var r in rows)
         {
             var plan = r.ReleaseDate.HasValue
                 ? $"{r.ReleaseDate.Value.Year}/{r.ReleaseDate.Value.Month}/{r.ReleaseDate.Value.Day}"
                 : "";
+            // 製造数: ordertable.qty は各単位で入力した結果を単位0に換算済みのため、そのまま使う
+            var mfgQty = r.MfgQty;
+            // 必要数は小数第3位で切り上げ（先方指定）
+            var reqQty = CeilingTo3Decimals(PreparationBomQuantity.ComputeRequiredQty(
+                mfgQty, r.InputQty, r.OutputQty, r.YieldPercent));
             sb.Append(Csv(r.OrderId.ToString(CultureInfo.InvariantCulture))).Append(',')
                 .Append(Csv(r.ParentScaleItemCd)).Append(',')
                 .Append(Csv(plan)).Append(',')
+                .Append(Qty(mfgQty)).Append(',')
                 .Append(Csv(r.WorkCenterCode ?? "")).Append(',')
                 .Append(Csv(r.ChildScaleItemCd)).Append(',')
-                .Append(Num(r.ReqQty)).Append(',')
+                .Append(Qty(reqQty)).Append(',')
                 .AppendLine(Csv(r.UnitCode));
         }
 
@@ -233,8 +242,18 @@ public class ScalesLinkService
         DateOnly? ReleaseDate,
         string? WorkCenterCode,
         string ChildScaleItemCd,
-        decimal ReqQty,
-        string UnitCode);
+        decimal InputQty,
+        decimal OutputQty,
+        decimal YieldPercent,
+        string UnitCode,
+        decimal MfgQty);
+
+    /// <summary>小数第3位までに切り上げる（例: 13.3333 → 13.334）。</summary>
+    private static decimal CeilingTo3Decimals(decimal v) => Math.Ceiling(v * 1000m) / 1000m;
+
+    /// <summary>数量列用。末尾の不要な 0 を付けない（例: 10.0000 → 10）。</summary>
+    private static string Qty(decimal v) =>
+        v.ToString("0.############################", CultureInfo.InvariantCulture);
 
     private static string Csv(string? value)
     {
